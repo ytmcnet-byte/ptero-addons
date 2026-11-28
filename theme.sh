@@ -30,7 +30,7 @@ BW='\033[1;97m'
 
 PANEL="/var/www/pterodactyl"
 EXTENSIONS="$PANEL/storage/extensions"
-URL="https://github.com/nobita329/Nobita-Cloud/raw/refs/heads/main/thame/UI"
+URL="https://github.com/ytmcnet-byte/ptero-addons/raw/refs/heads/main/thame/UI"
 
 trap 'echo -e "\n${R}[!] Exiting...${N}"; exit 130' INT
 
