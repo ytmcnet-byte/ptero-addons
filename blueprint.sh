@@ -1,478 +1,320 @@
+
 #!/usr/bin/env bash
-set -uo pipefail
+set -Eeuo pipefail
 
-FROSTY_BLUEPRINT_RC="${FROSTY_PANEL_DIR:-/var/www/pterodactyl}/.blueprintrc"
-FROSTY_BLUEPRINT_BIN="/usr/local/bin/blueprint"
+# ============================================================
+# FROSTY BLUEPRINT INSTALLER
+# Made by Frostyy | Ronak | ShivamBroog
+# Blueprint release: beta-2024-08
+# ============================================================
 
-FROSTY_PRIVATE_DIR="${FROSTY_PRIVATE_DIR:-/opt/frosty-private}"
+VERSION="beta-2024-08"
+PANEL_DIR="${FROSTY_PANEL_DIR:-/var/www/pterodactyl}"
+LOG="/tmp/frosty-blueprint-installer.log"
+WORK=""
+BACKUP_DIR="/var/backups/frosty-blueprint"
 
-# Fixed Blueprint release
-FROSTY_BLUEPRINT_URL="https://github.com/BlueprintFramework/framework/releases/download/beta-2024-08/beta-2024-08.zip"
+# GitHub release asset name is release.zip.
+GITHUB_URL="https://github.com/BlueprintFramework/framework/releases/download/${VERSION}/release.zip"
+MIRROR_URL="https://sourceforge.net/projects/blueprintframework/files/${VERSION}/${VERSION}.zip/download"
 
-_frosty_blueprint_cmd() {
-    if [[ -f "$FROSTY_BLUEPRINT_BIN" ]]; then
-        chmod +x "$FROSTY_BLUEPRINT_BIN" 2>/dev/null
-        echo "$FROSTY_BLUEPRINT_BIN"
-        return 0
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+RESET='\033[0m'
+
+info() { echo -e "${CYAN}[INFO]${RESET} $*"; }
+ok()   { echo -e "${GREEN}[OK]${RESET} $*"; }
+warn() { echo -e "${YELLOW}[WARN]${RESET} $*"; }
+fail() { echo -e "${RED}[ERROR]${RESET} $*" >&2; }
+pause() { read -rp "Press Enter to continue..." _ || true; }
+
+cleanup() {
+    [[ -n "${WORK:-}" && -d "${WORK:-}" ]] && rm -rf -- "$WORK"
+}
+trap cleanup EXIT
+
+require_root() {
+    if [[ $EUID -ne 0 ]]; then
+        fail "Root access is required to install Blueprint into a system-wide Pterodactyl panel."
+        fail "Run this installer using sudo or as root."
+        exit 1
     fi
-    if command -v blueprint >/dev/null 2>&1; then
-        local resolved
-        resolved="$(command -v blueprint)"
-        chmod +x "$resolved" 2>/dev/null
-        echo "$resolved"
-        return 0
-    fi
-    echo ""
-    return 1
 }
 
-blueprint_installed() {
-    [[ -n "$(_frosty_blueprint_cmd)" ]]
-}
-
-install_blueprint() {
-    echo ""
-    echo -e "${C_CYAN:-}== Installing Blueprint Framework ==${C_RESET:-}"
-
-    if blueprint_installed; then
-        _frosty_ok "Blueprint already installed"
+detect_panel() {
+    if [[ -f "$PANEL_DIR/artisan" ]]; then
         return 0
     fi
 
-    local panel_dir="${FROSTY_PANEL_DIR:-/var/www/pterodactyl}"
-    if [[ ! -d "$panel_dir" ]]; then
-        _frosty_fail "Panel directory not found at ${panel_dir} — install the Panel first"
-        return 1
-    fi
-
-    echo "    Installing Node.js 22 (required by Blueprint)..."
-    if ! command -v node >/dev/null 2>&1 || [[ "$(node -v 2>/dev/null | cut -d. -f1 | tr -d v)" -lt 18 ]]; then
-        DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git gnupg unzip wget zip >/tmp/frosty_blueprint_deps.log 2>&1
-        mkdir -p /etc/apt/keyrings
-        timeout 60 curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key 2>/dev/null | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg 2>/dev/null
-        echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
-        DEBIAN_FRONTEND=noninteractive apt-get update -y >/tmp/frosty_blueprint_node.log 2>&1
-        DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs >>/tmp/frosty_blueprint_node.log 2>&1
-    fi
-    if ! command -v node >/dev/null 2>&1; then
-        _frosty_fail "Node.js install failed — see /tmp/frosty_blueprint_node.log"
-        return 1
-    fi
-    _frosty_ok "Node.js: $(node -v)"
-
-    if ! command -v yarn >/dev/null 2>&1; then
-        echo "    Installing Yarn..."
-        npm i -g yarn >/tmp/frosty_blueprint_yarn.log 2>&1
-    fi
-    if ! command -v yarn >/dev/null 2>&1; then
-        _frosty_fail "Yarn install failed — see /tmp/frosty_blueprint_yarn.log"
-        return 1
-    fi
-    _frosty_ok "Yarn: $(yarn -v)"
-
-    echo "    Installing panel JS dependencies (this can take a few minutes)..."
-    ( cd "$panel_dir" && timeout 600 yarn install >/tmp/frosty_blueprint_yarndeps.log 2>&1 )
-    if [[ $? -ne 0 ]]; then
-        _frosty_fail "yarn install failed — see /tmp/frosty_blueprint_yarndeps.log"
-        return 1
-    fi
-    _frosty_ok "Panel JS dependencies installed"
-
-    rm -f "${panel_dir}/release.zip"
-
-    # Local release archives retain priority, as in the original script.
-    local local_zip="" d
-    for d in "${FROSTY_BLUEPRINT_ZIP:-}" "${FROSTY_PRIVATE_DIR:-/opt/frosty-private}/blueprint-release.zip" \
-             "${FROSTY_PRIVATE_DIR:-/opt/frosty-private}/release.zip" /root/blueprint-release.zip; do
-        [[ -n "$d" && -f "$d" ]] && unzip -l "$d" 2>/dev/null | grep -q " blueprint.sh$" && { local_zip="$d"; break; }
+    for d in /var/www/pterodactyl /var/www/panel /srv/pterodactyl; do
+        if [[ -f "$d/artisan" ]]; then
+            PANEL_DIR="$d"
+            return 0
+        fi
     done
 
-    if [[ -n "$local_zip" ]]; then
-        echo "    Using your local Blueprint release: ${local_zip}"
-        cp -f "$local_zip" "${panel_dir}/release.zip"
+    fail "Pterodactyl panel was not found."
+    read -rp "Enter the absolute panel directory (or Enter to cancel): " input || true
+    [[ -n "${input:-}" && -f "$input/artisan" ]] || {
+        fail "Invalid panel directory."
+        return 1
+    }
+
+    PANEL_DIR="$input"
+}
+
+install_dependencies() {
+    info "Installing required system packages..."
+
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y ca-certificates curl git gnupg unzip zip wget tar
+
+    if ! command -v node >/dev/null 2>&1 ||
+       [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 18 ]]; then
+
+        info "Installing Node.js 22..."
+        install -d -m 0755 /etc/apt/keyrings
+
+        curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key |
+            gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
+
+        chmod 0644 /etc/apt/keyrings/nodesource.gpg
+
+        echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
+            > /etc/apt/sources.list.d/nodesource.list
+
+        apt-get update
+        apt-get install -y nodejs
+    fi
+
+    command -v node >/dev/null 2>&1 || {
+        fail "Node.js installation failed."
+        return 1
+    }
+
+    if ! command -v yarn >/dev/null 2>&1; then
+        info "Installing Yarn..."
+        npm install --global yarn
+    fi
+
+    command -v yarn >/dev/null 2>&1 || {
+        fail "Yarn installation failed."
+        return 1
+    }
+
+    ok "Node: $(node -v)"
+    ok "Yarn: $(yarn --version)"
+}
+
+download_release() {
+    local archive="$WORK/blueprint.zip"
+
+    info "Downloading Blueprint $VERSION..."
+
+    if curl -fLsS --retry 2 --connect-timeout 15 --max-time 180 \
+        "$GITHUB_URL" -o "$archive"; then
+        info "Downloaded from GitHub."
     else
-        echo "    Downloading Blueprint beta-2024-08..."
-        if ! timeout 120 curl -fL -o "${panel_dir}/release.zip" "$FROSTY_BLUEPRINT_URL" >/tmp/frosty_blueprint_download.log 2>&1; then
-            _frosty_fail "Blueprint download failed (HTTP error or timeout) — see /tmp/frosty_blueprint_download.log"
+        warn "GitHub download failed; trying the release mirror."
+
+        if ! curl -fLsS --retry 2 --connect-timeout 15 --max-time 180 \
+            "$MIRROR_URL" -o "$archive"; then
+            fail "Both download sources failed."
             return 1
         fi
     fi
 
-    if ! unzip -t "${panel_dir}/release.zip" >/tmp/frosty_blueprint_verify.log 2>&1; then
-        _frosty_fail "Downloaded file isn't a valid zip — see /tmp/frosty_blueprint_verify.log"
-        file "${panel_dir}/release.zip" 2>/dev/null | sed 's/^/    /'
+    if ! unzip -tq "$archive" >/dev/null 2>&1; then
+        fail "Downloaded file is not a valid ZIP archive."
         return 1
     fi
 
-    echo "    Extracting Blueprint into the panel..."
-    ( cd "$panel_dir" && unzip -o release.zip >/tmp/frosty_blueprint_extract.log 2>&1 )
-    rm -f "${panel_dir}/release.zip"
+    if ! unzip -Z1 "$archive" | grep -qx 'blueprint.sh'; then
+        fail "Archive does not contain blueprint.sh at its root."
+        fail "The release archive layout may have changed."
+        return 1
+    fi
 
-    cat > "$FROSTY_BLUEPRINT_RC" << BPRC
+    ok "Release archive verified."
+}
+
+make_backup() {
+    local stamp
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    local destination="$BACKUP_DIR/panel-$stamp.tar.gz"
+
+    mkdir -p "$BACKUP_DIR"
+
+    info "Creating panel backup..."
+    warn "The backup excludes storage, vendor, node_modules and .git."
+
+    tar -czf "$destination" \
+        --exclude='./storage' \
+        --exclude='./vendor' \
+        --exclude='./node_modules' \
+        --exclude='./.git' \
+        -C "$PANEL_DIR" .
+
+    ok "Backup created: $destination"
+}
+
+install_blueprint() {
+    detect_panel || return 1
+
+    if [[ -x /usr/local/bin/blueprint ]]; then
+        warn "A Blueprint CLI already exists."
+        read -rp "Continue with a fresh release installation? [y/N]: " ans || true
+        [[ "${ans:-}" =~ ^[Yy]$ ]] || return 0
+    fi
+
+    echo
+    info "Panel: $PANEL_DIR"
+    info "Blueprint version: $VERSION"
+    warn "Make sure you have a separate database and user-data backup."
+    read -rp "Continue? [y/N]: " ans || true
+    [[ "${ans:-}" =~ ^[Yy]$ ]] || return 0
+
+    WORK="$(mktemp -d /tmp/frosty-blueprint-XXXXXX)"
+
+    install_dependencies || return 1
+    download_release || return 1
+
+    make_backup || {
+        fail "Backup failed. Installation cancelled."
+        return 1
+    }
+
+    info "Installing panel JavaScript dependencies..."
+    (
+        cd "$PANEL_DIR"
+        yarn install
+    ) 2>&1 | tee -a "$LOG"
+
+    info "Extracting Blueprint release..."
+    unzip -o "$WORK/blueprint.zip" -d "$PANEL_DIR" 2>&1 | tee -a "$LOG"
+
+    [[ -f "$PANEL_DIR/blueprint.sh" ]] || {
+        fail "blueprint.sh is missing after extraction."
+        return 1
+    }
+
+    chmod +x "$PANEL_DIR/blueprint.sh"
+
+    cat > "$PANEL_DIR/.blueprintrc" <<'BPRC'
 WEBUSER="www-data";
 OWNERSHIP="www-data:www-data";
 USERSHELL="/bin/bash";
 BPRC
 
-    chown -R www-data:www-data "$panel_dir"
+    chown www-data:www-data "$PANEL_DIR/.blueprintrc"
 
-    if [[ -f "${panel_dir}/blueprint.sh" ]]; then
-        chmod +x "${panel_dir}/blueprint.sh"
-        echo "    Running Blueprint's own installer..."
-        ( cd "$panel_dir" && bash blueprint.sh >/tmp/frosty_blueprint_setup.log 2>&1 )
-    else
-        _frosty_fail "blueprint.sh not found after extraction"
-        ls -la "$panel_dir" | head -20 | sed 's/^/    /'
-    fi
+    info "Running Blueprint's installer..."
+    (
+        cd "$PANEL_DIR"
+        bash ./blueprint.sh
+    ) 2>&1 | tee -a "$LOG"
 
-    hash -r
-    local bp_bin
-    bp_bin="$(_frosty_blueprint_cmd)"
-    if [[ -n "$bp_bin" ]]; then
-        _frosty_ok "Blueprint installed: $("$bp_bin" -v 2>/dev/null || echo 'version unknown')"
-        return 0
+    if [[ -x /usr/local/bin/blueprint ]] ||
+       command -v blueprint >/dev/null 2>&1; then
+        ok "Blueprint installer finished."
+        if command -v blueprint >/dev/null 2>&1; then
+            blueprint -v || true
+        fi
     else
-        _frosty_fail "Blueprint install did not complete — check /tmp/frosty_blueprint_setup.log"
+        warn "The CLI was not detected. Check the log and setup output."
+        warn "Log: $LOG"
         return 1
     fi
 }
 
-# Fully removes Blueprint and its panel hooks.
+repair_blueprint() {
+    detect_panel || return 1
+
+    WORK="$(mktemp -d /tmp/frosty-blueprint-repair-XXXXXX)"
+    download_release || return 1
+
+    warn "Repair may overwrite Blueprint-managed panel files."
+    read -rp "Create a backup and continue? [y/N]: " ans || true
+    [[ "${ans:-}" =~ ^[Yy]$ ]] || return 0
+
+    make_backup || return 1
+
+    info "Restoring Blueprint release files..."
+    unzip -o "$WORK/blueprint.zip" -d "$PANEL_DIR" 2>&1 | tee -a "$LOG"
+
+    [[ -f "$PANEL_DIR/blueprint.sh" ]] || {
+        fail "blueprint.sh is missing."
+        return 1
+    }
+
+    chmod +x "$PANEL_DIR/blueprint.sh"
+
+    info "Running Blueprint setup..."
+    (
+        cd "$PANEL_DIR"
+        bash ./blueprint.sh
+    ) 2>&1 | tee -a "$LOG"
+
+    ok "Repair process completed. Check the output above."
+}
+
 uninstall_blueprint() {
-    echo ""
-    echo -e "${C_CYAN:-}== Uninstalling Blueprint Framework ==${C_RESET:-}"
-    local panel_dir="${FROSTY_PANEL_DIR:-/var/www/pterodactyl}"
+    detect_panel || return 1
 
-    if [[ -f "${panel_dir}/app/Providers/AppServiceProvider.php" ]]; then
-        cp "${panel_dir}/app/Providers/AppServiceProvider.php" "/tmp/AppServiceProvider.php.bak"
-        sed -i '/Blueprint/d' "${panel_dir}/app/Providers/AppServiceProvider.php"
-        _frosty_ok "Removed Blueprint hooks from AppServiceProvider.php (backup: /tmp/AppServiceProvider.php.bak)"
+    warn "Uninstalling can break extensions that depend on Blueprint."
+    warn "This action removes Blueprint files, not third-party extensions."
+    read -rp "Type REMOVE to confirm: " ans || true
+    [[ "${ans:-}" == "REMOVE" ]] || return 0
+
+    local provider="$PANEL_DIR/app/Providers/AppServiceProvider.php"
+
+    if [[ -f "$provider" ]]; then
+        cp -a "$provider" "$provider.frosty-backup"
+        warn "Provider backed up to $provider.frosty-backup"
+        warn "Review Blueprint hooks manually before removing them."
     fi
 
-    rm -rf "${panel_dir}/app/Providers/Blueprint"
-    rm -rf "${panel_dir}/.blueprint"
-    rm -f "${panel_dir}/.blueprintrc"
-    rm -f "$FROSTY_BLUEPRINT_BIN"
-    _frosty_ok "Removed Blueprint files and data directory"
+    rm -rf -- "$PANEL_DIR/.blueprint"
+    rm -f -- "$PANEL_DIR/.blueprintrc"
+    rm -f -- /usr/local/bin/blueprint
 
-    echo "    Rebuilding autoloader and clearing caches..."
-    ( cd "$panel_dir" && composer dump-autoload >/tmp/frosty_blueprint_uninstall.log 2>&1 )
-    ( cd "$panel_dir" && "php${FROSTY_PHP_VERSION:-8.3}" artisan config:clear >>/tmp/frosty_blueprint_uninstall.log 2>&1 )
-    ( cd "$panel_dir" && "php${FROSTY_PHP_VERSION:-8.3}" artisan cache:clear >>/tmp/frosty_blueprint_uninstall.log 2>&1 )
-
-    local version_check
-    version_check="$(cd "$panel_dir" && "php${FROSTY_PHP_VERSION:-8.3}" artisan --version 2>&1)"
-    if echo "$version_check" | grep -q "^Laravel Framework"; then
-        _frosty_ok "Panel boots cleanly: $version_check"
-    else
-        _frosty_fail "Panel still fails to boot after removal — see /tmp/frosty_blueprint_uninstall.log"
-        echo "$version_check" | head -10 | sed 's/^/    /'
-    fi
+    warn "Blueprint data and CLI removed."
+    warn "Provider hooks and extension-specific files need manual review."
+    warn "A full panel restore may be needed if the panel no longer boots."
 }
 
-declare -F _frosty_menu_row >/dev/null 2>&1 || _frosty_menu_row() {
-    local color="$1" label="$2" text="$3" pad
-    pad=$(( 45 - ${#label} - ${#text} )); (( pad < 1 )) && pad=1
-    printf '%b\n' "${C_FROST}${C_BOLD}║${C_RESET}  ${color}${label}${C_RESET} ${C_WHITE}${text}${C_RESET}$(printf '%*s' "$pad" '')${C_FROST}${C_BOLD}║${C_RESET}"
-}
+main_menu() {
+    while true; do
+        clear 2>/dev/null || true
+        echo -e "${CYAN}"
+        echo "================================================"
+        echo "       FROSTY BLUEPRINT INSTALLER"
+        echo "       Made by Frostyy | Ronak | ShivamBroog"
+        echo "================================================"
+        echo -e "${RESET}"
+        echo " Blueprint version: $VERSION"
+        echo " Panel directory:   $PANEL_DIR"
+        echo
+        echo " [1] Install Blueprint"
+        echo " [2] Repair Blueprint"
+        echo " [3] Uninstall Blueprint"
+        echo " [4] Exit"
+        echo
+        read -rp "Select [1-4]: " choice || return 0
 
-_frosty_panel_dir() { echo "${FROSTY_PANEL_DIR:-/var/www/pterodactyl}"; }
-
-blueprint_core_repair() {
-    local panel_dir php_bin work zip="" d src dst
-    panel_dir="$(_frosty_panel_dir)"; php_bin="php${FROSTY_PHP_VERSION:-8.3}"
-    [[ -f "${panel_dir}/artisan" ]] || { _frosty_fail "Panel not found at ${panel_dir}"; return 1; }
-    command -v unzip >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y unzip >/dev/null 2>&1
-
-    work="$(mktemp -d /tmp/frosty_bpfix_XXXXXX)"
-    for d in "${FROSTY_BLUEPRINT_ZIP:-}" "${FROSTY_PRIVATE_DIR:-/opt/frosty-private}/blueprint-release.zip" \
-             "${FROSTY_PRIVATE_DIR:-/opt/frosty-private}/release.zip" /root/blueprint-release.zip; do
-        [[ -n "$d" && -f "$d" ]] && unzip -l "$d" 2>/dev/null | grep -q " blueprint.sh$" && { zip="$d"; break; }
+        case "$choice" in
+            1) install_blueprint; pause ;;
+            2) repair_blueprint; pause ;;
+            3) uninstall_blueprint; pause ;;
+            4) exit 0 ;;
+            *) warn "Invalid choice."; sleep 1 ;;
+        esac
     done
-
-    if [[ -z "$zip" ]]; then
-        zip="${work}/release.zip"
-        if ! timeout 120 curl -fL -o "$zip" "$FROSTY_BLUEPRINT_URL" >"${work}/dl.log" 2>&1; then
-            _frosty_fail "Could not download the Blueprint release — see ${work}/dl.log"
-            rm -rf "$work"
-            return 1
-        fi
-    fi
-
-    if ! unzip -q -o "$zip" 'blueprint/extensions/blueprint/*' -d "$work" 2>/dev/null; then
-        _frosty_fail "That release does not contain Blueprint's core folder"
-        rm -rf "$work"
-        return 1
-    fi
-
-    src="${work}/blueprint/extensions/blueprint"
-    dst="${panel_dir}/.blueprint/extensions/blueprint"
-    mkdir -p "$dst"
-    [[ -L "${dst}/private" && ! -e "${dst}/private" ]] && rm -f "${dst}/private"
-    cp -a --update=none "${src}/." "${dst}/" 2>/dev/null || cp -an "${src}/." "${dst}/"
-
-    _frosty_ok "Blueprint core files restored (existing files were not overwritten)"
-
-    local db="${dst}/private/db/installed_extensions" id n=0
-    mkdir -p "${dst}/private/db"
-    if [[ ! -s "$db" ]]; then
-        : > "$db"
-        for d in "${panel_dir}"/.blueprint/extensions/*/; do
-            id="$(basename "$d")"
-            [[ "$id" == "blueprint" ]] && continue
-            printf '|%s,' "$id" >> "$db"
-            n=$(( n + 1 ))
-        done
-        [[ $n -gt 0 ]] && _frosty_ok "Rebuilt the installed-extensions list (${n} found)"
-    fi
-
-    chown -R www-data:www-data "${panel_dir}/.blueprint" 2>/dev/null
-    ( cd "$panel_dir" && "$php_bin" artisan optimize:clear >/dev/null 2>&1 )
-    rm -rf "$work"
-    return 0
 }
 
-_frosty_bp_ready() {
-    local panel_dir
-    panel_dir="$(_frosty_panel_dir)"
-
-    if [[ ! -f "${panel_dir}/artisan" ]]; then
-        _frosty_fail "Panel not found at ${panel_dir} — install the Panel first"
-        return 1
-    fi
-
-    if ! blueprint_installed; then
-        _frosty_warn "Blueprint is required for this and is not installed."
-        read -rp "  Install Blueprint now? [Y/n]: " bp_ans
-        [[ "${bp_ans:-Y}" =~ ^[Yy] ]] || return 1
-        install_blueprint || return 1
-    fi
-    return 0
-}
-
-_frosty_bp_install_file() {
-    local src="$1" id="$2" panel_dir bp_bin log rc
-    panel_dir="$(_frosty_panel_dir)"
-    bp_bin="$(_frosty_blueprint_cmd)"
-    log="/tmp/frosty_bp_${id}.log"
-
-    [[ -f "$src" ]] || { _frosty_fail "File not found: $src"; return 1; }
-    if ! [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]]; then
-        _frosty_fail "Invalid extension identifier: '$id'"
-        return 1
-    fi
-
-    if ! unzip -tq "$src" >/dev/null 2>&1; then
-        _frosty_fail "Not a valid .blueprint file (it must be a zip archive)"
-        return 1
-    fi
-
-    local conf pkg_name pkg_ver pkg_target cur_ver
-    conf="$(unzip -p "$src" conf.yml 2>/dev/null | tr -d '\r')"
-    pkg_name="$(grep -m1 -E '^[[:space:]]+name:' <<< "$conf" | sed 's/.*name:[[:space:]]*//; s/"//g')"
-    pkg_ver="$(grep -m1 -E '^[[:space:]]+version:' <<< "$conf" | sed 's/.*version:[[:space:]]*//; s/"//g')"
-    pkg_target="$(grep -m1 -E '^[[:space:]]+target:' <<< "$conf" | sed 's/.*target:[[:space:]]*//; s/"//g')"
-    cur_ver="$("$bp_bin" -v 2>/dev/null | grep -oE '(beta|alpha)-[0-9]{4}-[0-9]{2}|[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)"
-
-    [[ -n "$pkg_name" ]] && echo "    Package: ${pkg_name} ${pkg_ver} (built for Blueprint ${pkg_target:-?}; installed: ${cur_ver:-?})"
-
-    if [[ -n "$pkg_target" && -n "$cur_ver" && "$pkg_target" != "$cur_ver" ]]; then
-        _frosty_warn "This package targets Blueprint '${pkg_target}' but '${cur_ver}' is installed — it may not work."
-    fi
-
-    cp -f "$src" "${panel_dir}/${id}.blueprint"
-    chown www-data:www-data "${panel_dir}/${id}.blueprint" 2>/dev/null
-    echo "    Running: blueprint -install ${id}"
-    ( cd "$panel_dir" && set +o pipefail; yes y 2>/dev/null | "$bp_bin" -install "$id" ) >"$log" 2>&1
-    rc=$?
-    rm -f "${panel_dir}/${id}.blueprint"
-
-    if [[ $rc -ne 0 ]]; then
-        _frosty_fail "Blueprint could not install '${id}' — see ${log}"
-        tail -n 8 "$log" | sed 's/^/      /'
-        return 1
-    fi
-
-    _frosty_ok "'${id}' installed (log: ${log})"
-    return 0
-}
-
-_frosty_bp_install_release() {
-    local name="$1" url="$2" id="$3" tmp
-    echo ""
-    echo -e "${C_CYAN:-}== Installing ${name} ==${C_RESET:-}"
-    _frosty_bp_ready || return 1
-
-    tmp="$(mktemp /tmp/frosty_bp_dl_XXXXXX)"
-    echo "    Downloading ${name}..."
-
-    if ! timeout 180 curl -fL --retry 2 -o "$tmp" "$url" >"/tmp/frosty_bp_${id}_download.log" 2>&1; then
-        rm -f "$tmp"
-        _frosty_fail "Download failed — see /tmp/frosty_bp_${id}_download.log"
-        return 1
-    fi
-
-    _frosty_bp_install_file "$tmp" "$id"
-    local rc=$?
-    rm -f "$tmp"
-    return $rc
-}
-
-FROSTY_PRIVATE_DIR="${FROSTY_PRIVATE_DIR:-/opt/frosty-private}"
-
-FROSTY_PRIVATE_SALT="frosty-private-v1"
-FROSTY_PRIVATE_PASS_HASH="${FROSTY_PRIVATE_PASS_HASH:-95ade4d6f086de930f4c9dcd9de4a527f50aba22117998ca3ba9f261f2c032d1}"
-
-_frosty_private_auth() {
-    local pass hash tries=0
-
-    if [[ -n "${FROSTY_PRIVATE_PASSWORD:-}" ]]; then
-        hash="$(printf '%s' "${FROSTY_PRIVATE_SALT}${FROSTY_PRIVATE_PASSWORD}" | sha256sum | cut -d' ' -f1)"
-        [[ "$hash" == "$FROSTY_PRIVATE_PASS_HASH" ]] && return 0
-        _frosty_fail "FROSTY_PRIVATE_PASSWORD is wrong"
-        return 1
-    fi
-
-    while (( tries < 3 )); do
-        read -rsp "  Password for purchased addons: " pass
-        echo ""
-        hash="$(printf '%s' "${FROSTY_PRIVATE_SALT}${pass}" | sha256sum | cut -d' ' -f1)"
-
-        if [[ "$hash" == "$FROSTY_PRIVATE_PASS_HASH" ]]; then
-            return 0
-        fi
-
-        tries=$(( tries + 1 ))
-        _frosty_fail "Wrong password (${tries}/3)"
-    done
-    return 1
-}
-
-_frosty_find_purchased() {
-    local file="$1" d
-    for d in "$FROSTY_PRIVATE_DIR" /root /opt/frosty/private "$PWD" "$(_frosty_panel_dir)/.frosty-private"; do
-        [[ -f "${d}/${file}" ]] && { echo "${d}/${file}"; return 0; }
-    done
-    return 1
-}
-
-install_purchased_extension() {
-    local display="$1" id="$2" file="$3" found tmp=""
-    echo ""
-    echo -e "${C_CYAN:-}== Installing ${display} (purchased) ==${C_RESET:-}"
-
-    _frosty_private_auth || { echo "Access denied."; return 1; }
-    _frosty_bp_ready || return 1
-
-    if found="$(_frosty_find_purchased "$file")"; then
-        _frosty_ok "Found your file: ${found}"
-    elif [[ -n "${FROSTY_PRIVATE_BASE_URL:-}" ]] && tmp="$(mktemp /tmp/frosty_bp_dl_XXXXXX)" \
-         && timeout 180 curl -fL --retry 2 ${FROSTY_PRIVATE_TOKEN:+-H "Authorization: token ${FROSTY_PRIVATE_TOKEN}"} \
-              -o "$tmp" "${FROSTY_PRIVATE_BASE_URL%/}/${file}" >"/tmp/frosty_bp_${id}_download.log" 2>&1; then
-        found="$tmp"
-        _frosty_ok "Downloaded ${file} from your private location"
-    else
-        [[ -n "$tmp" ]] && { rm -f "$tmp"; tmp=""; }
-        _frosty_warn "${display} is a paid product — its .blueprint file is not part of this installer."
-        echo "    Put the file you purchased at: ${FROSTY_PRIVATE_DIR}/${file}"
-        echo "    (or enter a path / private https link now)."
-
-        local src
-        read -rp "  Path or https URL for ${file} [Enter = cancel]: " src
-        src="${src//[[:space:]]/}"
-        src="${src/#\~/$HOME}"
-
-        [[ -z "$src" ]] && { echo "Cancelled."; return 1; }
-
-        if [[ "$src" =~ ^https:// ]]; then
-            tmp="$(mktemp /tmp/frosty_bp_dl_XXXXXX)"
-            if ! timeout 180 curl -fL --retry 2 -o "$tmp" "$src" >"/tmp/frosty_bp_${id}_download.log" 2>&1; then
-                rm -f "$tmp"
-                _frosty_fail "Download failed — see /tmp/frosty_bp_${id}_download.log"
-                return 1
-            fi
-            found="$tmp"
-        else
-            found="$src"
-        fi
-    fi
-
-    _frosty_bp_install_file "$found" "$id"
-    local rc=$?
-    [[ -n "$tmp" ]] && rm -f "$tmp"
-    return $rc
-}
-
-install_nebula_theme()       { install_purchased_extension "Nebula (theme)" "nebula" "nebula.blueprint"; }
-install_modpack_installer()  { install_purchased_extension "Saga Minecraft Modpack Installer" "sagaminecraftmodpackinstaller" "sagaminecraftmodpackinstaller.blueprint"; }
-install_subdomain_manager()  { install_purchased_extension "Subdomain Manager" "subdomainmanager" "subdomainmanager.blueprint"; }
-
-show_purchased_menu() {
-    clear
-    print_banner
-    echo -e "${C_FROST}${C_BOLD}╔════════════════════════════════════════════════╗${C_RESET}"
-    echo -e "${C_FROST}${C_BOLD}║${C_RESET}$(_frosty_center "${C_ICE}${C_BOLD}P U R C H A S E D   A D D O N S${C_RESET}" 48)${C_FROST}${C_BOLD}║${C_RESET}"
-    echo -e "${C_FROST}${C_BOLD}╠════════════════════════════════════════════════╣${C_RESET}"
-    _frosty_menu_row "$C_GREEN" "[1]" "Nebula (theme)"
-    _frosty_menu_row "$C_GREEN" "[2]" "Modpack Installer (Saga)"
-    _frosty_menu_row "$C_GREEN" "[3]" "Subdomain Manager"
-    _frosty_menu_row "$C_BLUE" "[4]" "Back"
-    echo -e "${C_FROST}${C_BOLD}╚════════════════════════════════════════════════╝${C_RESET}"
-    echo "  (password required — files come from your own purchase)"
-    echo ""
-    read -rp "  Select an option [1-4]: " pur_choice
-
-    case "$pur_choice" in
-        1) install_nebula_theme ;;
-        2) install_modpack_installer ;;
-        3) install_subdomain_manager ;;
-        4) return 0 ;;
-        *) echo -e "${C_RED}Invalid option.${C_RESET}"; sleep 1 ;;
-    esac
-
-    echo ""
-    read -rp "  Press Enter to continue..." _
-    show_purchased_menu
-}
-
-show_themes_submenu() {
-    clear
-    print_banner
-    echo -e "${C_FROST}${C_BOLD}╔════════════════════════════════════════════════╗${C_RESET}"
-    echo -e "${C_FROST}${C_BOLD}║${C_RESET}$(_frosty_center "${C_ICE}${C_BOLD}T H E M E S  &  E X T E N S I O N S${C_RESET}" 48)${C_FROST}${C_BOLD}║${C_RESET}"
-    echo -e "${C_FROST}${C_BOLD}╠════════════════════════════════════════════════╣${C_RESET}"
-
-    if blueprint_installed; then
-        _frosty_menu_row "$C_GREEN" "Blueprint:" "installed"
-    else
-        _frosty_menu_row "$C_RED" "Blueprint:" "not installed"
-    fi
-
-    _frosty_menu_row "$C_CYAN" "[1]" "Install Blueprint Framework"
-    _frosty_menu_row "$C_RED" "[2]" "Uninstall Blueprint Framework"
-    _frosty_menu_row "$C_PURPLE" "[3]" "Themes >"
-    _frosty_menu_row "$C_GREEN" "[4]" "Extensions >"
-    _frosty_menu_row "$C_YELLOW" "[5]" "Purchased addons >  (password)"
-    _frosty_menu_row "$C_BLUE" "[6]" "Back"
-    echo -e "${C_FROST}${C_BOLD}╚════════════════════════════════════════════════╝${C_RESET}"
-    echo ""
-    read -rp "  Select an option [1-6]: " hub_choice
-
-    case "$hub_choice" in
-        1) install_blueprint ;;
-        2) uninstall_blueprint ;;
-        3) load_module "freethemes.sh" && run_free_themes_flow; show_themes_submenu; return 0 ;;
-        4) load_module "freeextensions.sh" && run_free_extensions_flow; show_themes_submenu; return 0 ;;
-        5) show_purchased_menu; show_themes_submenu; return 0 ;;
-        6) return 0 ;;
-        *) echo -e "${C_RED}Invalid option.${C_RESET}"; sleep 1 ;;
-    esac
-
-    echo ""
-    read -rp "  Press Enter to continue..." _
-    show_themes_submenu
-}
-
-run_themes_flow() {
-    show_themes_submenu
-}
+require_root
+touch "$LOG"
+main_menu
