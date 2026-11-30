@@ -15,8 +15,8 @@ WORK=""
 BACKUP_DIR="/var/backups/frosty-blueprint"
 
 # GitHub release asset name is release.zip.
-GITHUB_URL="https://github.com/BlueprintFramework/framework/releases/download/${VERSION}/release.zip"
-MIRROR_URL="https://sourceforge.net/projects/blueprintframework/files/${VERSION}/${VERSION}.zip/download"
+GITHUB_URL="https://github.com/BlueprintFramework/framework/releases/download/beta-2024-08/beta-2024-08.zip"
+MIRROR_URL="https://github.com/BlueprintFramework/framework/releases/download/beta-2024-08/beta-2024-08.zip"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
