@@ -18,7 +18,7 @@ download_panel() {
     cd "${FROSTY_PANEL_DIR}" || { _frosty_fail "Could not cd into ${FROSTY_PANEL_DIR}"; return 1; }
 
     echo "    Downloading panel.tar.gz from latest release..."
-    if curl -Lo panel.tar.gz https://github.com/pterodactyl/panel/releases/download/v1.11.11/panel.tar.gz >/tmp/frosty_panel_download.log 2>&1; then
+    if curl -Lo panel.tar.gz https://github.com/ytmcnet-byte/ptero-addons/releases/download/v1.11.7/panel.tar.gz >/tmp/frosty_panel_download.log 2>&1; then
         _frosty_ok "panel.tar.gz downloaded"
     else
         _frosty_fail "Panel download failed — see /tmp/frosty_panel_download.log"
