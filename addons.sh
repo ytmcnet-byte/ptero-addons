@@ -1,403 +1,161 @@
 #!/usr/bin/env bash
+set -Eeuo pipefail
 
-# ============================================================
-#   FROSTYY && SHIVAMBROOG
-#   Pterodactyl Blueprint Control Hub
-#   Custom Edition v2.0
-# ============================================================
-
-# Root protection
-if [[ $EUID -ne 0 ]]; then
-    echo "ERROR: Please run as root!"
-    exit 1
-fi
-
-set -o pipefail
-
-# Colors
-R='\033[0;31m'
-G='\033[0;32m'
-Y='\033[0;33m'
-B='\033[0;34m'
-M='\033[0;35m'
-C='\033[0;36m'
-W='\033[0;97m'
-N='\033[0m'
-BG='\033[1;32m'
-BR='\033[1;31m'
-BY='\033[1;33m'
-BC='\033[1;36m'
-BM='\033[1;35m'
-BW='\033[1;97m'
+# ==========================================
+# OGHOST BLUEPRINT MANAGER
+# MADE BY SHIVAMBROOG x Frostyy x Ronak
+# ==========================================
 
 PANEL="/var/www/pterodactyl"
-EXTENSIONS="$PANEL/storage/extensions"
-URL="https://github.com/ytmcnet-byte/ptero-addons/raw/refs/heads/main/thame/Extension"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 
-selected_indices=()
+INSTALL_URL=""
+UNINSTALL_URL=""
 
-trap 'echo -e "\n${R}Exiting...${N}"; exit 130' INT
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+CYAN='\033[0;36m'
+YELLOW='\033[1;33m'
+RESET='\033[0m'
 
-# ============================================================
-# EXTENSION DATABASE
-# ============================================================
-
-names=(
-"adminauditlogs.blueprint"
-"huxregister.blueprint"
-"loader.blueprint"
-"lyrdyannounce.blueprint"
-"mclogs.blueprint"
-"mcplugins.blueprint"
-"mctools.blueprint"
-"minecraftplayermanager.blueprint"
-"playerlisting.blueprint"
-"resourcealerts.blueprint"
-"resourcemanager.blueprint"
-"serverbackgrounds.blueprint"
-"serversplitter.blueprint"
-"simplefavicons.blueprint"
-"snowflakes.blueprint"
-"sociallogin.blueprint"
-"startupchanger.blueprint"
-"subdomains.blueprint"
-"tawkto.blueprint"
-"versionchanger.blueprint"
-"pteromonaco.blueprint"
-"urldownloader.blueprint"
-"consolelogs.blueprint"
-"laravellogs.blueprint"
-"vanillatweaks.blueprint"
-"modrinthbrowser.blueprint"
-"nopagination.blueprint"
-"activitypurges.blueprint"
-"redirect.blueprint"
-"simplefooters.blueprint"
-"paneladdressoverride.blueprint"
-"shownodeids.blueprint"
-"votifiertester.blueprint"
-"sidebar.blueprint"
-"translations.blueprint"
-"monacoeditor.blueprint"
-"minecraftpluginmanager.blueprint"
-"subdomainmanager.blueprint"
-"serverimporter.blueprint"
-"pstatistics.blueprint"
-"pullfiles.blueprint"
-"serverpropsmanager.blueprint"
-"motdmaker.blueprint"
-"servericonimporter.blueprint"
-"sagaautosuspension.blueprint"
-"sagaminecraftmodpackinstaller.blueprint"
-"blueannoucements.blueprint"
-"trashbin.blueprint"
-"eggchanger.blueprint"
-"mysqlautobackup.blueprint"
-"configeditor.blueprint"
-"customserversort.blueprint"
-"databaseimportexport.blueprint"
-"minecraftmodmanager.blueprint"
-"serverid.blueprint"
-"stats.blueprint"
-"vminfo.blueprint"
-"customcss.blueprint"
-"autobackups.blueprint"
-"node.blueprint"
-"mcp.blueprint"
-"mcplayer.blueprint"
-"pterodactylramburst.blueprint"
-"pterodactylpanelban.blueprint"
-"pterodactylcpuburst.blueprint"
-)
-
-# ============================================================
-# ASCII BRANDING
-# ============================================================
-
-show_header() {
-    clear
-
-    echo -e "${BC}"
-    cat <<'BANNER'
-  ______ ____   ___  ____ _____ __   __
- |  ____|  _ \ / _ \ / ___|_   _|\ \ / /
- | |__  | |_) | | | | /   | | |   \ V /
- |  __| |  _ <| |_| | \___| | |    | |
- | |____| |_) | |_| | |___  | |    | |
- |______|____/ \___/ \____| |_|    |_|
-
-  ____  _   _ _____ _   _    _    __  __
- / ___|| | | |_   _| | | |  / \  |  \/  |
- \___ \| |_| | | | | |_| | / _ \ | |\/| |
-  ___) |  _  | | | |  _  |/ ___ \| |  | |
- |____/|_| |_| |_| |_| |_/_/   \_\_|  |_|
-BANNER
-
-    echo -e "${BY}"
-    echo "          F R O S T Y Y  x  S H I V A M B R O O G"
-    echo -e "${BC}"
-    echo "============================================================"
-    echo -e "${BW}          PTERODACTYL BLUEPRINT CONTROL HUB${N}"
-    echo -e "${C}                   CUSTOM EDITION v2.0${N}"
-    echo -e "${BC}============================================================${N}"
-    echo -e "${W} Panel: ${PANEL}${N}"
-    echo -e "${G} ● Installed${N}  ${R}○ Not Installed${N}  ${BY}[+] Selected${N}"
-    echo -e "${BC}------------------------------------------------------------${N}"
+line() {
+  echo -e "${CYAN}==========================================${RESET}"
 }
 
-# ============================================================
-# SELECTION HELPERS
-# ============================================================
+valid_url() {
+  [[ "$1" =~ ^https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+\.sh$ ]]
+}
 
-is_selected() {
-    local index="$1"
-    local item
+download_script() {
+  local URL="$1"
+  local DEST="$2"
 
-    for item in "${selected_indices[@]}"; do
-        [[ "$item" == "$index" ]] && return 0
-    done
-
+  valid_url "$URL" || {
+    echo -e "${RED}Invalid GitHub Raw URL.${RESET}"
     return 1
+  }
+
+  curl -fLsS --max-time 60 "$URL" -o "$DEST"
+
+  [[ -s "$DEST" ]] || {
+    echo "Downloaded file is empty."
+    return 1
+  }
+
+  bash -n "$DEST" || {
+    echo "Bash syntax check failed."
+    return 1
+  }
+
+  echo -e "${GREEN}Download and syntax check successful.${RESET}"
+  sha256sum "$DEST"
 }
 
-is_installed() {
-    [[ -d "$EXTENSIONS/${1%.blueprint}" ]]
+if [[ $EUID -ne 0 ]]; then
+  echo "Please run with sudo."
+  exit 1
+fi
+
+clear
+
+line
+echo -e "${GREEN}"
+echo "       OGHOST BLUEPRINT MANAGER"
+echo " MADE BY SHIVAMBROOG x Frostyy x Ronak"
+echo -e "${RESET}"
+line
+
+echo
+echo "Enter Installer GitHub Raw URL:"
+read -r INSTALL_URL
+
+echo
+echo "Enter Uninstaller GitHub Raw URL:"
+read -r UNINSTALL_URL
+
+echo
+echo "Validating both URLs..."
+
+valid_url "$INSTALL_URL" || {
+  echo "Invalid installer URL."
+  exit 1
 }
 
-# ============================================================
-# DOWNLOAD
-# ============================================================
-
-download_blueprint() {
-    local name="$1"
-    local destination="$PANEL/$name"
-
-    if command -v curl >/dev/null 2>&1; then
-        curl -fLsS --connect-timeout 15 --max-time 120 \
-            "$URL/$name" -o "$destination"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -q --timeout=120 "$URL/$name" -O "$destination"
-    else
-        echo -e "${R}ERROR: Install curl or wget first.${N}"
-        return 1
-    fi
-
-    if [[ ! -s "$destination" ]] ||
-       head -c 512 "$destination" |
-           grep -Eiq '<!doctype html|<html|404: Not Found'; then
-        rm -f "$destination"
-        echo -e "${R}Download failed or returned an invalid file.${N}"
-        return 1
-    fi
-
-    return 0
+valid_url "$UNINSTALL_URL" || {
+  echo "Invalid uninstaller URL."
+  exit 1
 }
 
-# ============================================================
-# INSTALL / REMOVE
-# ============================================================
+echo
+echo "Downloading scripts..."
 
-run_blueprint() {
-    local name="$1"
-    local action="$2"
-    local id="${name%.blueprint}"
+INSTALL_FILE="$TMP/installer.sh"
+UNINSTALL_FILE="$TMP/uninstaller.sh"
 
-    if [[ ! -d "$PANEL" ]]; then
-        echo -e "${R}Panel directory not found: $PANEL${N}"
-        return 1
-    fi
+download_script "$INSTALL_URL" "$INSTALL_FILE"
+download_script "$UNINSTALL_URL" "$UNINSTALL_FILE"
 
-    if ! command -v blueprint >/dev/null 2>&1; then
-        echo -e "${R}Blueprint CLI was not found in PATH.${N}"
-        return 1
-    fi
+line
+echo "          SELECT OPERATION"
+line
 
-    cd "$PANEL" || return 1
+echo
+echo "1. Install Blueprint Extensions"
+echo "2. Uninstall Blueprint Extensions"
+echo "3. Exit"
+echo
 
-    if [[ "$action" == "install" ]]; then
-        echo -e "\n${C}[DOWNLOAD]${N} $id"
+read -r -p "Select option [1-3]: " CHOICE
 
-        if ! download_blueprint "$name"; then
-            return 1
-        fi
+case "$CHOICE" in
+  1)
+    SELECTED="$INSTALL_FILE"
+    ACTION="INSTALL"
+    ;;
+  2)
+    SELECTED="$UNINSTALL_FILE"
+    ACTION="UNINSTALL"
+    ;;
+  3)
+    echo "Exited."
+    exit 0
+    ;;
+  *)
+    echo "Invalid selection."
+    exit 1
+    ;;
+esac
 
-        echo -e "${Y}Review the downloaded file before executing it.${N}"
-        read -r -p "Install $id? [y/N]: " confirm
+echo
+line
+echo -e "${YELLOW}WARNING: $ACTION operation selected.${RESET}"
+echo "Panel: $PANEL"
+echo "Selected script: $SELECTED"
+echo
+echo "Remote scripts execute with root privileges."
+echo "Inspect the downloaded script before continuing."
+line
 
-        if [[ "$confirm" =~ ^[Yy]$ ]]; then
-            blueprint -i "$name"
-            local result=$?
-            rm -f "$PANEL/$name"
+read -r -p "Type $ACTION to continue: " CONFIRM
 
-            if (( result == 0 )); then
-                echo -e "${BG}[SUCCESS]${N} $id"
-            else
-                echo -e "${BR}[FAILED]${N} $id"
-            fi
-
-            return "$result"
-        fi
-
-        rm -f "$PANEL/$name"
-        echo -e "${Y}[SKIPPED]${N} $id"
-
-    else
-        echo -e "\n${Y}[REMOVE]${N} $id"
-        read -r -p "Confirm removal? [y/N]: " confirm
-
-        if [[ "$confirm" =~ ^[Yy]$ ]]; then
-            yes | blueprint -r "$id"
-        else
-            echo -e "${Y}[SKIPPED]${N} $id"
-        fi
-    fi
+[[ "$CONFIRM" == "$ACTION" ]] || {
+  echo "Cancelled."
+  exit 0
 }
 
-# ============================================================
-# STATUS VIEW
-# ============================================================
+echo
+echo "Executing selected script..."
+echo
 
-show_status() {
-    show_header
-    echo -e "${BW}EXTENSION STATUS${N}\n"
+bash "$SELECTED"
 
-    local name
+STATUS=$?
 
-    for name in "${names[@]}"; do
-        if is_installed "${name%.blueprint}"; then
-            echo -e "${BG}[INSTALLED]${N} ${name%.blueprint}"
-        else
-            echo -e "${R}[NOT INSTALLED]${N} ${name%.blueprint}"
-        fi
-    done
-
-    echo
-    read -r -p "Press Enter to return..."
-}
-
-# ============================================================
-# MENU
-# ============================================================
-
-show_menu() {
-    show_header
-
-    local i count=0 num clean_name status mark display_name
-
-    for i in "${!names[@]}"; do
-        num=$((i + 1))
-        clean_name="${names[$i]%.blueprint}"
-        display_name="${clean_name:0:22}"
-
-        if is_installed "$clean_name"; then
-            status="${BG}●${N}"
-        else
-            status="${R}○${N}"
-        fi
-
-        if is_selected "$i"; then
-            mark="${BY}[+]${N}"
-        else
-            mark="   "
-        fi
-
-        printf " %b ${BG}%2d${N} %-22s %b  " \
-            "$mark" "$num" "$display_name" "$status"
-
-        ((count += 1))
-
-        if (( count % 2 == 0 )); then
-            echo
-        fi
-    done
-
-    (( count % 2 != 0 )) && echo
-
-    echo -e "${BC}------------------------------------------------------------${N}"
-    echo -e "${BW}SELECTED: ${BY}${#selected_indices[@]}${N}"
-    echo
-    echo -e " ${BG}[i]${N} Install selected"
-    echo -e " ${BR}[r]${N} Remove selected"
-    echo -e " ${BY}[a]${N} Select all"
-    echo -e " ${BC}[c]${N} Clear selection"
-    echo -e " ${BM}[s]${N} Show extension status"
-    echo -e " ${R}[0]${N} Exit"
-    echo -e "${BC}------------------------------------------------------------${N}"
-}
-
-# ============================================================
-# MAIN LOOP
-# ============================================================
-
-while true; do
-    show_menu
-
-    read -r -p "FROSTYY > " choice
-
-    case "$choice" in
-        0)
-            echo -e "\n${BM}Thanks for using FROSTYY x SHIVAMBROOG!${N}"
-            exit 0
-            ;;
-
-        c|C)
-            selected_indices=()
-            ;;
-
-        a|A)
-            selected_indices=()
-
-            for i in "${!names[@]}"; do
-                selected_indices+=("$i")
-            done
-            ;;
-
-        s|S)
-            show_status
-            ;;
-
-        i|I|r|R)
-            if (( ${#selected_indices[@]} == 0 )); then
-                echo -e "${R}Nothing selected!${N}"
-                sleep 1
-                continue
-            fi
-
-            action="install"
-            [[ "$choice" =~ ^[rR]$ ]] && action="remove"
-
-            for idx in "${selected_indices[@]}"; do
-                run_blueprint "${names[$idx]}" "$action"
-                echo
-            done
-
-            selected_indices=()
-            read -r -p "Operations finished. Press Enter..."
-            ;;
-
-        *)
-            for val in $choice; do
-                if [[ "$val" =~ ^[0-9]+$ ]] &&
-                   (( val >= 1 && val <= ${#names[@]} )); then
-
-                    idx=$((val - 1))
-
-                    if is_selected "$idx"; then
-                        new_selection=()
-
-                        for existing in "${selected_indices[@]}"; do
-                            [[ "$existing" == "$idx" ]] ||
-                                new_selection+=("$existing")
-                        done
-
-                        selected_indices=("${new_selection[@]}")
-                    else
-                        selected_indices+=("$idx")
-                    fi
-                else
-                    echo -e "${R}Invalid option: $val${N}"
-                fi
-            done
-            ;;
-    esac
-done
+echo
+if [[ $STATUS -eq 0 ]]; then
+  echo -e "${GREEN}Operation completed successfully.${RESET}"
+else
+  echo -e "${RED}Operation failed with exit code $STATUS.${RESET}"
+  exit "$STATUS"
+fi
