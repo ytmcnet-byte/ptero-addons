@@ -28,8 +28,8 @@ valid_url() {
 }
 
 download_script() {
-  local URL="$1"
-  local DEST="$2"
+  local URL="$https://raw.githubusercontent.com/ytmcnet-byte/ptero-addons/refs/heads/main/install.sh"
+  local DEST="$https://raw.githubusercontent.com/ytmcnet-byte/ptero-addons/refs/heads/main/uninstall.sh"
 
   valid_url "$URL" || {
     echo -e "${RED}Invalid GitHub Raw URL.${RESET}"
